@@ -13,16 +13,19 @@
 #include "ttnn/distributed/types.hpp"
 #include "ttnn/tensor/tensor.hpp"
 
-// Device program of the fused log_softmax. It reduces each row of the last axis with the
-// collapse-resistant statistics of arXiv:2610.31642, Section 2: one online pass
+// Device program shared by the fused log_softmax and the fused cross-entropy. Both reduce each row of
+// the last axis with the collapse-resistant statistics of arXiv:2610.31642, Section 2: one online pass
 // keeps per-lane maximum, first-maximum index and the exponential tail without that maximum, combined
 // into the row maximum m, first maximum k and log1p(tail) l in FP32.
 //
 //   LogSoftmaxForward:    y = (x - m) - l, plus the row state (m, k, l).
 //   LogSoftmaxBackward:   dx from upstream dy and the row state; dx[k] rebuilt from the others (Eq. 7).
+//   CrossEntropyForward:  loss = -((x[t] - m) - l), one value per row.
+//   CrossEntropyBackward: dx = s * softmax(x), with dx[t] = s * expm1((x[t] - m) - l), where s is the scaler
+//                         times the row's upstream gradient when one is given.
 namespace ttml::metal::ops::row_softmax {
 
-enum class Kind : uint8_t { LogSoftmaxForward, LogSoftmaxBackward };
+enum class Kind : uint8_t { LogSoftmaxForward, LogSoftmaxBackward, CrossEntropyForward, CrossEntropyBackward };
 
 // Whether the kernels support the tensor's tile. Every kernel takes the tile geometry from the tensor spec, but the
 // SFPU passes (column broadcasts, row reductions, per-lane statistics) walk a DST slot as one full tile of four
@@ -42,6 +45,12 @@ Layout layout_for(const ttnn::Tensor& input);
 struct Options {
     Kind kind;
     ttnn::DataType upstream_dtype = ttnn::DataType::BFLOAT16;  // Upstream gradient dtype, when there is one.
+    float scaler = 1.F;                                        // Cross-entropy backward only.
+    // Cross-entropy backward: upstream gradient folded into the row scale s. 0: none, 1: one value
+    // ([1, 1, 1, 1]), 2: one value per row ([N, C, H, 1], one tile per tile row of the input).
+    uint32_t upstream_kind = 0;
+    uint32_t target_page_bytes = 0;    // Cross-entropy: bytes in one target page.
+    uint32_t target_tiled_height = 0;  // Cross-entropy: tile rows per target page.
 };
 
 // Buffers the program reads and writes. Null entries are unused by the kind; a null scratch aliases
@@ -50,6 +59,7 @@ struct Buffers {
     tt::tt_metal::Buffer* input = nullptr;
     tt::tt_metal::Buffer* upstream = nullptr;
     tt::tt_metal::Buffer* state = nullptr;
+    tt::tt_metal::Buffer* target = nullptr;
     tt::tt_metal::Buffer* output = nullptr;
     tt::tt_metal::Buffer* scratch = nullptr;
 };
