@@ -41,27 +41,30 @@ inline void _llk_unpack_AB_compressed_custom_mm_mop_config_()
             TTI_NOP;
             TTI_UNPACR_COMMON(SrcA, 0b00000000, set_dvalid);
             TTI_CFGSHIFTMASK(1, 3, 32 - 1, 0, 0, THCON_SEC0_REG3_Base_address_ADDR32);
-            TTI_NOP;
+            // Rewind the SrcB row counter (CH1 Z) before the SrcB pair; also the post-CFGSHIFTMASK bubble
+            TTI_SETADCZW(p_setadc::UNP_B, 0, 0, 0, 0, 0b0100);
             TTI_UNPACR_COMMON(SrcB, 0b00010001, 0);
-            TTI_UNPACR_COMMON(SrcB, 0b00110100, set_dvalid);
+            TTI_UNPACR_COMMON(SrcB, 0b00000100, set_dvalid);
             // Bfp4
             TTI_UNPACR_NOP(SrcA, 0, 0, 0, 0, 1, 0, 0, p_unpacr_nop::CLR_SRC);
             TTI_WRCFG(p_gpr_unpack::PERF_UNPACK_NUM_TILES_2, p_cfg::WRCFG_32b, THCON_SEC0_REG0_TileDescriptor_ADDR32);
             TTI_NOP;
             TTI_UNPACR_COMMON(SrcA, 0b00000000, set_dvalid);
             TTI_CFGSHIFTMASK(1, 3, 32 - 1, 0, 1, THCON_SEC0_REG3_Base_address_ADDR32);
-            TTI_NOP;
+            // Rewind the SrcB row counter (CH1 Z) before the SrcB pair; also the post-CFGSHIFTMASK bubble
+            TTI_SETADCZW(p_setadc::UNP_B, 0, 0, 0, 0, 0b0100);
             TTI_UNPACR_COMMON(SrcB, 0b00010001, 0);
-            TTI_UNPACR_COMMON(SrcB, 0b00110100, set_dvalid);
+            TTI_UNPACR_COMMON(SrcB, 0b00000100, set_dvalid);
             // Bfp2
             TTI_UNPACR_NOP(SrcA, 0, 0, 0, 0, 1, 0, 0, p_unpacr_nop::CLR_SRC);
             TTI_WRCFG(p_gpr_unpack::PERF_UNPACK_NUM_TILES_1, p_cfg::WRCFG_32b, THCON_SEC0_REG0_TileDescriptor_ADDR32);
             TTI_NOP;
             TTI_UNPACR_COMMON(SrcA, 0b00000000, set_dvalid);
             TTI_CFGSHIFTMASK(1, 3, 32 - 1, 0, 2, THCON_SEC0_REG3_Base_address_ADDR32);
-            TTI_NOP;
+            // Rewind the SrcB row counter (CH1 Z) before the SrcB pair; also the post-CFGSHIFTMASK bubble
+            TTI_SETADCZW(p_setadc::UNP_B, 0, 0, 0, 0, 0b0100);
             TTI_UNPACR_COMMON(SrcB, 0b00010001, 0);
-            TTI_UNPACR_COMMON(SrcB, 0b00110100, set_dvalid);
+            TTI_UNPACR_COMMON(SrcB, 0b00000100, set_dvalid);
             TTI_UNPACR_NOP(SrcA, 0, 0, 0, 0, 1, 0, 0, p_unpacr_nop::CLR_SRC);
         });
 }
@@ -153,7 +156,8 @@ constexpr std::uint32_t get_replay_insn_for_combo(const std::uint8_t combo)
     {
         if (use_b)
         {
-            return lltt::replay_insn(22, need_stall ? 3 : 2);
+            // Start one earlier to include the SrcB row reset ahead of the SrcB pair
+            return lltt::replay_insn(21, need_stall ? 4 : 3);
         }
         else
         {
