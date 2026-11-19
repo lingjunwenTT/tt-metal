@@ -735,19 +735,22 @@ void quick_push_if_linked(uint32_t cmd_buf, bool linked) {
 template <uint32_t timer_id, DoingDispatch dispatch = DoingDispatch::NOT_DISPATCH>
 struct profileScope {
     bool start_marked = false;
-    inline __attribute__((always_inline)) profileScope() {
+    // `active` false (DeviceZoneScopedNIf) writes no marker and takes no buffer slot; the destructor then
+    // writes nothing either. With a compile-time constant the compiler folds the test, so an inactive zone
+    // leaves no code in the kernel.
+    inline __attribute__((always_inline)) profileScope(bool active = true) {
 #if defined(ARCH_QUASAR)
         // Quasar is L1-only for now, once the L1 buffer fills, markers are dropped.
         // The ~profileScope() writes the ZONE_END unconditionally, so the constructor reserves room
         // for both the zone's start and end markers. Request (2 * PROFILER_L1_MARKER_UINT32_SIZE - 1)
         // "additional" words.
-        if (bufferHasRoom<dispatch>(2 * PROFILER_L1_MARKER_UINT32_SIZE - 1)) {
+        if (active && bufferHasRoom<dispatch>(2 * PROFILER_L1_MARKER_UINT32_SIZE - 1)) {
 #else
         // ~profileScope() writes the ZONE_END without a room check, so a worker zone opens only if its END fits too:
         // stackSize reserves the END only once the START is written. Dispatch zones keep DISPATCH_HEADROOM_SIZE free.
         constexpr uint32_t end_slots =
             dispatch == DoingDispatch::NOT_DISPATCH ? 2 * PROFILER_L1_MARKER_UINT32_SIZE - 1 : 0;
-        if (bufferHasRoom<dispatch>(end_slots)) {
+        if (active && bufferHasRoom<dispatch>(end_slots)) {
 #endif
             stackSize += PROFILER_L1_MARKER_UINT32_SIZE;
             start_marked = true;
@@ -1014,6 +1017,13 @@ __attribute__((noinline)) void trace_only_init() {
     auto constexpr hash = kernel_profiler::Hash16_CT(PROFILER_MSG_NAME(name)); \
     kernel_profiler::profileScope<hash> zone = kernel_profiler::profileScope<hash>();
 
+// A zone that exists only when `active` is true. A compile-time `active` (a template or compile-time arg)
+// compiles the zone out of the kernel entirely; a runtime one is tested when the scope opens.
+#define DeviceZoneScopedNIf(name, active)                                      \
+    DO_PRAGMA(message(PROFILER_MSG_NAME(name)));                               \
+    auto constexpr hash = kernel_profiler::Hash16_CT(PROFILER_MSG_NAME(name)); \
+    kernel_profiler::profileScope<hash> zone = kernel_profiler::profileScope<hash>(active);
+
 #define DeviceTimestampedData(name, data)                                          \
     {                                                                              \
         DO_PRAGMA(message(PROFILER_MSG_NAME(name)));                               \
@@ -1032,6 +1042,12 @@ __attribute__((noinline)) void trace_only_init() {
     kernel_profiler::profileScope<hash, kernel_profiler::DoingDispatch::DISPATCH> zone = \
         kernel_profiler::profileScope<hash, kernel_profiler::DoingDispatch::DISPATCH>();
 
+#define DeviceZoneScopedNIf(name, active)                                                \
+    DO_PRAGMA(message(PROFILER_MSG_NAME(name)));                                         \
+    auto constexpr hash = kernel_profiler::Hash16_CT(PROFILER_MSG_NAME(name));           \
+    kernel_profiler::profileScope<hash, kernel_profiler::DoingDispatch::DISPATCH> zone = \
+        kernel_profiler::profileScope<hash, kernel_profiler::DoingDispatch::DISPATCH>(active);
+
 #define DeviceTimestampedData(name, data)                                                            \
     {                                                                                                \
         DO_PRAGMA(message(PROFILER_MSG_NAME(name)));                                                 \
@@ -1045,6 +1061,8 @@ __attribute__((noinline)) void trace_only_init() {
 #else
 
 #define DeviceZoneScopedN(name) (void(sizeof(name)))
+
+#define DeviceZoneScopedNIf(name, active) (void(sizeof(name) + sizeof(active)))
 
 #define DeviceTimestampedData(data_id, data) (void(sizeof(data_id) + sizeof(data)))
 
@@ -1135,6 +1153,8 @@ __attribute__((noinline)) void trace_only_init() {
 
 #define DeviceZoneScopedN(name) (void(name))
 
+#define DeviceZoneScopedNIf(name, active) (void(name), void(sizeof(active)))
+
 #define DeviceZoneScopedSumN1(name) (void(name))
 
 #define DeviceZoneScopedSumN2(name) (void(name))
@@ -1172,8 +1192,4 @@ __attribute__((noinline)) void trace_only_init() {
 #define SYNC_SIGNAL_NOC_ADDR(name, addr, noc) (void(sizeof(addr) + sizeof(noc)))
 
 #endif
-#endif
-
-#ifndef DeviceZoneScopedNIf
-#define DeviceZoneScopedNIf(name, active) DeviceZoneScopedN(name)
 #endif

@@ -54,6 +54,16 @@ Then, wrap the code you want to measure with the macro:
 
     The ``DeviceZoneScopedN`` annotation introduces some overhead. Use it selectively in performance-critical sections, and be cautious when interpreting timings for code with many ``DeviceZoneScopedN`` annotations.
 
+To keep a zone in the source but profile it only on some builds or cores, use ``DeviceZoneScopedNIf(zone_name, active)``. When ``active`` is false the zone writes no markers and takes no room in the profiler buffer; when it is a compile-time constant (for example a compile-time argument of the kernel) the compiler removes the zone's code from the kernel, so an inactive zone costs nothing.
+
+.. code-block:: c++
+
+    void kernel_main() {
+        constexpr bool profile_loop = get_compile_time_arg_val(0) != 0;
+        DeviceZoneScopedNIf("MyLoop", profile_loop);
+        // Kernel code, profiled only on the cores built with the argument set
+    }
+
 Controlling Profiling from Host Code
 ------------------------------------
 
