@@ -22,11 +22,14 @@ jobs:
       # Keeps cache keys path-independent; remove once TorrentCI sets it by default.
       - {name: CCACHE_BASEDIR, value: /workspace}
       - {name: CPM_SOURCE_CACHE, value: /workspace/.cpmcache}
+      # MEASUREMENT ONLY: forces a cold compiler cache (ccache reads nothing, still writes).
+      - {name: CCACHE_RECACHE, value: '1'}
     # CPM source cache: saves ~2.2 min of configure (162 s cold, 29 s warm).
     # cpm-cache drops a restored tree whose dependency files changed.
     cache:
-      key: 'cpm-v1-${ref_name}-${commit_sha}'
-      restore-keys: ['cpm-v1-${ref_name}-', cpm-v1-]
+      # MEASUREMENT ONLY: a key no other run has saved, so the CPM restore misses.
+      key: 'cpm-measure-cold-96e98c5f556-${commit_sha}'
+      restore-keys: ['cpm-measure-cold-96e98c5f556-${commit_sha}']
       save-paths: [.cpmcache]
     artifacts:
       publish:
