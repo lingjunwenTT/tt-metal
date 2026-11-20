@@ -119,7 +119,12 @@ def test_row_major_sharded_view_rejects_per_core_input(per_core_mesh_device, exp
         mesh_mapper=ttnn.ReplicateTensorToMesh(per_core_mesh_device),
         device=per_core_mesh_device,
     )
-    assert row_major.is_per_core_allocated(), "precondition failed: ROW_MAJOR input is not per-core"
+    try:
+        assert row_major.is_per_core_allocated(), "precondition failed: ROW_MAJOR input is not per-core"
 
-    with expect_error(RuntimeError, "Reshaping a sharded ROW_MAJOR tensor with per-core allocation"):
-        ttnn.experimental.view(row_major, (shard_height * NUM_CORES // 2, width * 2))
+        with expect_error(RuntimeError, "Reshaping a sharded ROW_MAJOR tensor with per-core allocation"):
+            ttnn.experimental.view(row_major, (shard_height * NUM_CORES // 2, width * 2))
+    finally:
+        # The expected error's traceback keeps this frame, and so `row_major`, alive until a later garbage collection,
+        # after the fixture has closed the mesh device. Freeing a buffer then reaches devices the next test reopens.
+        ttnn.deallocate(row_major)
