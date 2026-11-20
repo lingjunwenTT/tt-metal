@@ -596,6 +596,12 @@ ttnn.register_python_operation(
 ttnn.register_python_operation(
     name="ttnn.copy_host_to_device_tensor_region",
 )(ttnn._ttnn.operations.core.copy_host_to_device_tensor_region)
+ttnn.register_python_operation(
+    name="ttnn.copy_device_tensor_chunks_to_host",
+)(ttnn._ttnn.operations.core.copy_device_tensor_chunks_to_host)
+ttnn.register_python_operation(
+    name="ttnn.copy_host_chunks_to_device_tensor",
+)(ttnn._ttnn.operations.core.copy_host_chunks_to_device_tensor)
 
 doc = """
 Releases the resources for `ttnn.Tensor` :attr:`tensor` explicitly.

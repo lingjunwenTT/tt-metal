@@ -5,9 +5,11 @@
 #include "core.hpp"
 
 #include <cstdint>
+#include <cstring>
 #include <optional>
 
 #include <nanobind/nanobind.h>
+#include <nanobind/ndarray.h>
 #include <nanobind/stl/optional.h>
 #include <nanobind/stl/variant.h>  // needed for DeviceComputerKernelConfig
 
@@ -383,6 +385,165 @@ void py_module(nb::module_& mod) {
 
         - Empty ``logical_core_filter`` is a no-op (no shards are written).
         - Non-empty ``logical_core_filter`` with an interleaved device buffer raises an error.
+        )doc");
+
+    mod.def(
+        "copy_device_tensor_chunks_to_host",
+        [](const ttnn::Tensor& device_tensor,
+           uint64_t offset,
+           uint64_t chunk_size,
+           uint64_t num_chunks,
+           nb::ndarray<uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> dst,
+           uint64_t dst_offset,
+           uint64_t dst_chunk_stride,
+           uint64_t dst_shard_stride,
+           std::optional<ttnn::QueueId> cq_id) {
+            auto* device = device_tensor.device();
+            auto& cq = device->mesh_command_queue(raw_optional(cq_id));
+            const size_t num_shards = device->num_devices();
+            TT_FATAL(num_chunks > 0 && chunk_size > 0, "Got {} chunks of {} bytes", num_chunks, chunk_size);
+            const uint64_t dst_end =
+                dst_offset + (num_chunks - 1) * dst_chunk_stride + (num_shards - 1) * dst_shard_stride + chunk_size;
+            TT_FATAL(dst_end <= dst.size(), "The chunks end at byte {} of a {} byte array", dst_end, dst.size());
+            auto* dst_bytes = reinterpret_cast<std::byte*>(dst.data()) + dst_offset;
+            const tt::tt_metal::BufferRegion region(offset, num_chunks * chunk_size);
+
+            nb::gil_scoped_release release;
+            // One chunk is read straight into its place. Several are read as one range per device
+            // and then copied out to their places.
+            static thread_local std::vector<std::vector<std::byte>> scratch;
+            if (num_chunks > 1) {
+                scratch.resize(num_shards);
+                for (auto& shard : scratch) {
+                    if (shard.size() < region.size) {
+                        shard.resize(region.size);
+                    }
+                }
+            }
+            size_t shard_index = 0;
+            for (const auto& coord : tt::tt_metal::distributed::MeshCoordinateRange(device->shape())) {
+                std::byte* shard_dst =
+                    num_chunks > 1 ? scratch[shard_index].data() : dst_bytes + shard_index * dst_shard_stride;
+                copy_to_host(cq, device_tensor, shard_dst, region, /*blocking=*/false, coord);
+                shard_index++;
+            }
+            cq.finish();
+            if (num_chunks > 1) {
+                for (size_t s = 0; s < num_shards; s++) {
+                    for (uint64_t i = 0; i < num_chunks; i++) {
+                        std::memcpy(
+                            dst_bytes + i * dst_chunk_stride + s * dst_shard_stride,
+                            scratch[s].data() + i * chunk_size,
+                            chunk_size);
+                    }
+                }
+            }
+        },
+        nb::arg("device_tensor"),
+        nb::arg("offset"),
+        nb::arg("chunk_size"),
+        nb::arg("num_chunks"),
+        nb::arg("dst"),
+        nb::arg("dst_offset"),
+        nb::arg("dst_chunk_stride"),
+        nb::arg("dst_shard_stride"),
+        nb::arg("cq_id") = nb::none(),
+        R"doc(
+        Reads ``num_chunks`` consecutive chunks of a device tensor's buffer from every device of its mesh into a
+        host byte array, placing each chunk separately.
+
+        Chunk ``i`` of device ``s`` (mesh coordinate order) lands at
+        ``dst[dst_offset + i * dst_chunk_stride + s * dst_shard_stride]``. The bytes are the buffer's own: no
+        layout or data type conversion. No program runs on the device, and no Python object is made of the data.
+
+        Args:
+            device_tensor (ttnn.Tensor): the tensor to read from.
+            offset (int): the first byte of the first chunk in each device's buffer. Must be a multiple of the buffer's page size.
+            chunk_size (int): bytes per chunk. Must be a multiple of the buffer's page size.
+            num_chunks (int): the number of consecutive chunks.
+            dst (numpy.ndarray): a writable one-dimensional uint8 array.
+            dst_offset (int): where chunk 0 of the first device lands in ``dst``.
+            dst_chunk_stride (int): distance in ``dst`` between consecutive chunks of one device.
+            dst_shard_stride (int): distance in ``dst`` between the same chunk of consecutive devices.
+            cq_id (ttnn.QueueId, optional): The queue id to use. Defaults to `None`.
+        )doc");
+
+    mod.def(
+        "copy_host_chunks_to_device_tensor",
+        [](nb::ndarray<const uint8_t, nb::ndim<1>, nb::c_contig, nb::device::cpu> src,
+           uint64_t src_offset,
+           uint64_t src_chunk_stride,
+           uint64_t src_shard_stride,
+           ttnn::Tensor& device_tensor,
+           uint64_t offset,
+           uint64_t chunk_size,
+           uint64_t num_chunks,
+           std::optional<ttnn::QueueId> cq_id) {
+            auto* device = device_tensor.device();
+            auto& cq = device->mesh_command_queue(raw_optional(cq_id));
+            const size_t num_shards = device->num_devices();
+            TT_FATAL(num_chunks > 0 && chunk_size > 0, "Got {} chunks of {} bytes", num_chunks, chunk_size);
+            const uint64_t src_end =
+                src_offset + (num_chunks - 1) * src_chunk_stride + (num_shards - 1) * src_shard_stride + chunk_size;
+            TT_FATAL(src_end <= src.size(), "The chunks end at byte {} of a {} byte array", src_end, src.size());
+            const auto* src_bytes = reinterpret_cast<const std::byte*>(src.data()) + src_offset;
+            const tt::tt_metal::BufferRegion region(offset, num_chunks * chunk_size);
+
+            nb::gil_scoped_release release;
+            // One chunk is written straight from its place. Several are first gathered into one
+            // range per device.
+            static thread_local std::vector<std::vector<std::byte>> scratch;
+            if (num_chunks > 1) {
+                scratch.resize(num_shards);
+                for (size_t s = 0; s < num_shards; s++) {
+                    if (scratch[s].size() < region.size) {
+                        scratch[s].resize(region.size);
+                    }
+                    for (uint64_t i = 0; i < num_chunks; i++) {
+                        std::memcpy(
+                            scratch[s].data() + i * chunk_size,
+                            src_bytes + i * src_chunk_stride + s * src_shard_stride,
+                            chunk_size);
+                    }
+                }
+            }
+            size_t shard_index = 0;
+            for (const auto& coord : tt::tt_metal::distributed::MeshCoordinateRange(device->shape())) {
+                const std::byte* shard_src =
+                    num_chunks > 1 ? scratch[shard_index].data() : src_bytes + shard_index * src_shard_stride;
+                copy_to_device(cq, shard_src, device_tensor, region, coord);
+                shard_index++;
+            }
+            // The writes read the host bytes until they complete.
+            cq.finish();
+        },
+        nb::arg("src"),
+        nb::arg("src_offset"),
+        nb::arg("src_chunk_stride"),
+        nb::arg("src_shard_stride"),
+        nb::arg("device_tensor"),
+        nb::arg("offset"),
+        nb::arg("chunk_size"),
+        nb::arg("num_chunks"),
+        nb::arg("cq_id") = nb::none(),
+        R"doc(
+        Writes ``num_chunks`` chunks of a host byte array into consecutive chunks of a device tensor's buffer, on
+        every device of its mesh. The inverse of :func:`ttnn.copy_device_tensor_chunks_to_host`.
+
+        Chunk ``i`` of device ``s`` (mesh coordinate order) is taken from
+        ``src[src_offset + i * src_chunk_stride + s * src_shard_stride]``. The bytes go in unchanged: no layout or
+        data type conversion. Returns once the writes have completed.
+
+        Args:
+            src (numpy.ndarray): a one-dimensional uint8 array.
+            src_offset (int): where chunk 0 of the first device is in ``src``.
+            src_chunk_stride (int): distance in ``src`` between consecutive chunks of one device.
+            src_shard_stride (int): distance in ``src`` between the same chunk of consecutive devices.
+            device_tensor (ttnn.Tensor): the tensor to write into.
+            offset (int): the first byte of the first chunk in each device's buffer. Must be a multiple of the buffer's page size.
+            chunk_size (int): bytes per chunk. Must be a multiple of the buffer's page size.
+            num_chunks (int): the number of consecutive chunks.
+            cq_id (ttnn.QueueId, optional): The queue id to use. Defaults to `None`.
         )doc");
 
     mod.def(
