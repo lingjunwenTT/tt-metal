@@ -1266,7 +1266,7 @@ RingJointSDPAResultSpec RingJointSDPADeviceOperation::compute_output_specs(
 
     // The recipe state checkpoints (kernels/recipe_state_layout.hpp): a header page and the raw O, maxima and denominator
     // planes of every Q chunk, for cores with several Q chunks (a one-device ring never checkpoints: one page).
-    using State = sdpa::streaming::StateTransfer;
+    using State = ::sdpa::streaming::StateTransfer;
     const uint32_t q_tiles = args.get_q_chunk_size() / tt::constants::TILE_HEIGHT;
     const bool fp32_maxima = args.precision == ttnn::operations::transformer::SDPAPrecision::BALANCED ||
                              args.precision == ttnn::operations::transformer::SDPAPrecision::ACCURATE;

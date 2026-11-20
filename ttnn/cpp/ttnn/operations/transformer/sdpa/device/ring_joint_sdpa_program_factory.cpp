@@ -1837,7 +1837,6 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
         });
     }
     const uint32_t ksplit_count = 1;
-    const uint32_t ksplit_rows_per_split = 0;
     const bool seg_accum = false;
 
 
@@ -2324,12 +2323,7 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
     const HeadMcastPolicy head_mcast_policy = dynamic_local_n ? HeadMcastPolicy::Never : HeadMcastPolicy::IfEligible;
     const uint32_t total_q_chunks = B * NH * num_q_chunks;
     RingJointQWorkPlan q_work_plan;
-    if (ksplit_count > 1) {
-        q_work_plan.split = flat_q_split(total_q_chunks, num_cores, enable_zigzag_balancing);
-        q_work_plan.core_work.resize(num_cores);
-        q_work_plan.head_segments.resize(use_head_chain ? NH : 0);
-        q_work_plan.head_chain_configs.resize(use_head_chain ? num_cores : 0);
-    } else {
+    {
         q_work_plan = build_q_work_plan(
             physical_cores,
             B,
@@ -2349,30 +2343,6 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
         enable_kv_chains && k_uses_batch_chain ? num_cores : 0);  // Shared K for separate-V/latent modes
     std::vector<ChainConfig> gqa_chain_configs(
         enable_kv_chains && gqa_grouped_kv ? num_cores : 0);  // Grouped K/V for GQA
-
-    // K split: core (x, y) is in band y / rows_per_split and owns unit (y % rows_per_split) * grid.x + x. Idle cores
-    // of rows past the last band report band 0; they own no unit.
-    auto ksplit_band = [&](uint32_t core_idx) {
-        const uint32_t band = core_idx / grid_size.x / ksplit_rows_per_split;
-        return band < ksplit_count ? band : 0;
-    };
-    auto ksplit_core = [&](uint32_t band, uint32_t core_idx) {
-        const uint32_t local_row = core_idx / grid_size.x % ksplit_rows_per_split;
-        return (band * ksplit_rows_per_split + local_row) * grid_size.x + core_idx % grid_size.x;
-    };
-    for (uint32_t i = 0; ksplit_count > 1 && i < num_cores; ++i) {
-        const uint32_t x = i % grid_size.x;
-        const uint32_t y = i / grid_size.x;
-        const uint32_t unit = (y % ksplit_rows_per_split) * grid_size.x + x;
-        const bool owns_unit = y / ksplit_rows_per_split < ksplit_count && unit < total_q_chunks;
-        auto& work = core_work.at(i);
-        work.physical_core = physical_cores[i];
-        work.global_q_start = owns_unit ? unit : total_q_chunks;
-        work.global_q_count = owns_unit ? 1 : 0;
-        if (owns_unit && enable_kv_chains) {
-            append_head_work(q_work_plan, i, unit, 1, NH, num_q_chunks);
-        }
-    }
 
     struct RowWideChainMcastSelection {
         uint32_t row = 0;
@@ -2823,19 +2793,6 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
     for (auto* args : {&reader_compile_time_args, &writer_compile_time_args, &compute_compile_time_args}) {
         args->push_back(rotated_max_slots_ct);
     }
-    // Reducer's ready semaphore: one bit per sender, set once its state is staged.
-    uint32_t ksplit_sem_id = 0;
-    if (ksplit_count > 1) {
-        ksplit_sem_id = static_cast<uint32_t>(desc.semaphores.size());
-        TT_FATAL(
-            ksplit_sem_id < 16, "ring_joint K split needs a semaphore, but {} are already allocated", ksplit_sem_id);
-        desc.semaphores.push_back(SemaphoreDescriptor{
-            .id = ksplit_sem_id,
-            .core_type = tt::CoreType::WORKER,
-            .core_ranges = core_grid_set,
-            .initial_value = 0,
-        });
-    }
     const std::array<size_t, 3> ct_arg_sizes_with_rotated_last = {
         reader_compile_time_args.size(), writer_compile_time_args.size(), compute_compile_time_args.size()};
 
@@ -3016,7 +2973,7 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
     compute_kernel.compile_time_args = compute_compile_time_args;
     const KernelDescriptor::NamedCompileTimeArgs ksplit_named_args = {
         {"ksplit_count", ksplit_count},
-        {"ksplit_sem_id", ksplit_sem_id},
+        {"ksplit_sem_id", 0},
         {"dense_causal_skip", dense_causal_skip ? 1u : 0u},
         {"seg_accum", seg_accum ? 1u : 0u},
         {"kv_stripe_split", args.kv_stripe_split},
@@ -3159,9 +3116,6 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
             }
         }
 
-        if (ksplit_count > 1) {
-            reader_args.push_back(ksplit_band(i));
-        }
         reader_kernel.emplace_runtime_args(core, reader_args.args);
 
         // Writer args
@@ -3198,21 +3152,6 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
                     float_dest = rotated_pack_dest(dest_phys.x, dest_phys.y);
                 }
                 writer_args.push_back(float_dest);
-            }
-        }
-        if (ksplit_count > 1) {
-            // [band], then a sender's reducer core or a reducer's sender cores (physical x, y).
-            const uint32_t band = ksplit_band(i);
-            writer_args.push_back(band);
-            if (work.global_q_count > 0) {
-                for (uint32_t peer = 0; peer < ksplit_count; ++peer) {
-                    const bool is_peer = band + 1 < ksplit_count ? peer == ksplit_count - 1 : peer != band;
-                    if (is_peer) {
-                        const auto& phys = core_work.at(ksplit_core(peer, i)).physical_core;
-                        writer_args.push_back(phys.x);
-                        writer_args.push_back(phys.y);
-                    }
-                }
             }
         }
         writer_kernel.emplace_runtime_args(core, writer_args.args);
@@ -3262,9 +3201,6 @@ tt::tt_metal::ProgramDescriptor build_ring_joint_sdpa_program_descriptor(
                 compute_args.push_back(sched.remainder_start);
                 compute_args.push_back(sched.group_has_remainder);
             }
-        }
-        if (ksplit_count > 1) {
-            compute_args.push_back(ksplit_band(i));
         }
         compute_kernel.emplace_runtime_args(core, compute_args.args);
     }
