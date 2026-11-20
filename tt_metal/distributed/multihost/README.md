@@ -1,5 +1,15 @@
 # Rank-side teardown: what a rank does when the job stops or a peer fails
 
+> **Moved to PR #65121.** The rank-side pieces of this PR now live in PR #65121, implemented and tested there, and
+> this PR will be rebased to drop them: the SIGTERM flag and handler (`distributed_termination.cpp`), the polled
+> MPI waits (`mpi_distributed_context.cpp`, now every wait), the pre-close barrier skip (`mesh_device.cpp`), the
+> Python hooks (`distributed_nanobind.cpp`), `generate_rank_bindings`' abort, and the tests (`sanity_probe.py`,
+> `test_teardown_sanity.py`, `run_teardown_multihost_context_tests.sh`). PR #65121 also changes the design below in
+> three places: a failing rank stops the job (SIGTERM to every rank through PMIx job control) instead of
+> `MPI_Abort`, a rank that dies is stopped for by tt-run's per-rank wrapper (`tt-run-rank`) instead of PMIx death
+> events and continuous mode, and every rank leaves through `on_exit` with a PMIx fence. The current design is in
+> PR #65121's `tests/tt_metal/distributed/multiprocess/teardown_sanity/README.md` ("How a job stops").
+
 This directory's `DistributedContext` (MPI and single-host) owns how a **rank** reacts when its job is told to stop
 or one of its peers fails: leave the MPI call it is in, close its devices, and exit with a truthful code without
 taking its peers down early. Getting the stop to every rank is the launcher's job (tt-run, PR #65121); this is the
