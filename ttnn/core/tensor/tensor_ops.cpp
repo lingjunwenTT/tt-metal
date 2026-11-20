@@ -198,9 +198,10 @@ void copy_to_device(
     tt::tt_metal::distributed::MeshCommandQueue& queue,
     const std::byte* src,
     Tensor& device_tensor,
-    const std::optional<BufferRegion>& region) {
+    const std::optional<BufferRegion>& region,
+    const std::optional<tt::tt_metal::distributed::MeshCoordinate>& shard) {
     GraphTracker::instance().track_function_start("tt::tt_metal::copy_to_device", queue, src, device_tensor, region);
-    enqueue_write_tensor(queue, src, device_tensor.device_storage().get_mesh_tensor(), region);
+    enqueue_write_tensor(queue, src, device_tensor.device_storage().get_mesh_tensor(), region, shard);
     GraphTracker::instance().track_function_end(device_tensor);
 }
 
@@ -209,10 +210,11 @@ void copy_to_host(
     const Tensor& device_tensor,
     std::byte* dst,
     const std::optional<BufferRegion>& region,
-    bool blocking) {
+    bool blocking,
+    const std::optional<tt::tt_metal::distributed::MeshCoordinate>& shard) {
     GraphTracker::instance().track_function_start(
         "tt::tt_metal::copy_to_host", queue, device_tensor, dst, region, blocking);
-    enqueue_read_tensor(queue, device_tensor.mesh_tensor(), dst, region, blocking);
+    enqueue_read_tensor(queue, device_tensor.mesh_tensor(), dst, region, blocking, shard);
     GraphTracker::instance().track_function_end(device_tensor);
 }
 

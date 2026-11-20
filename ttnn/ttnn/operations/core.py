@@ -589,6 +589,13 @@ ttnn.attach_golden_function(
     ttnn.copy_device_to_host_tensor,
     golden_function=_make_copy_transfer_golden_function("device_tensor", "host_tensor"),
 )
+# Raw buffer bytes have no tensor golden.
+ttnn.register_python_operation(
+    name="ttnn.copy_device_tensor_region_to_host",
+)(ttnn._ttnn.operations.core.copy_device_tensor_region_to_host)
+ttnn.register_python_operation(
+    name="ttnn.copy_host_to_device_tensor_region",
+)(ttnn._ttnn.operations.core.copy_host_to_device_tensor_region)
 
 doc = """
 Releases the resources for `ttnn.Tensor` :attr:`tensor` explicitly.

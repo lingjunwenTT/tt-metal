@@ -38,14 +38,16 @@ void copy_to_device(
     tt::tt_metal::distributed::MeshCommandQueue& queue,
     const std::byte* src,
     Tensor& device_tensor,
-    const std::optional<tt::tt_metal::BufferRegion>& region = std::nullopt);
+    const std::optional<tt::tt_metal::BufferRegion>& region = std::nullopt,
+    const std::optional<tt::tt_metal::distributed::MeshCoordinate>& shard = std::nullopt);
 
 void copy_to_host(
     tt::tt_metal::distributed::MeshCommandQueue& queue,
     const Tensor& device_tensor,
     std::byte* dst,
     const std::optional<tt::tt_metal::BufferRegion>& region = std::nullopt,
-    bool blocking = true);
+    bool blocking = true,
+    const std::optional<tt::tt_metal::distributed::MeshCoordinate>& shard = std::nullopt);
 
 void copy_to_host(
     const Tensor& device_tensor,

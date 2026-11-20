@@ -386,6 +386,81 @@ void py_module(nb::module_& mod) {
         )doc");
 
     mod.def(
+        "copy_device_tensor_region_to_host",
+        [](const ttnn::Tensor& device_tensor, uint64_t offset, uint64_t size, std::optional<ttnn::QueueId> cq_id) {
+            auto* device = device_tensor.device();
+            auto& cq = device->mesh_command_queue(raw_optional(cq_id));
+            const tt::tt_metal::BufferRegion region(offset, size);
+            std::vector<nb::bytes> shards;
+            std::vector<std::byte> bytes(size);
+            for (const auto& coord : tt::tt_metal::distributed::MeshCoordinateRange(device->shape())) {
+                copy_to_host(cq, device_tensor, bytes.data(), region, /*blocking=*/true, coord);
+                shards.emplace_back(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+            }
+            return shards;
+        },
+        nb::arg("device_tensor"),
+        nb::arg("offset"),
+        nb::arg("size"),
+        nb::arg("cq_id") = nb::none(),
+        R"doc(
+        Reads a byte range of a device tensor's buffer from every device of its mesh.
+
+        The bytes are the buffer's own: no layout or data type conversion. No program runs on the device.
+
+        Args:
+            device_tensor (ttnn.Tensor): the tensor to read from.
+            offset (int): the first byte of the range in each device's buffer. Must be a multiple of the buffer's page size.
+            size (int): the number of bytes. Must be a multiple of the buffer's page size.
+            cq_id (ttnn.QueueId, optional): The queue id to use. Defaults to `None`.
+
+        Returns:
+            List[bytes]: the range read from each device, in mesh coordinate order.
+        )doc");
+
+    mod.def(
+        "copy_host_to_device_tensor_region",
+        [](const std::vector<nb::bytes>& shards,
+           ttnn::Tensor& device_tensor,
+           uint64_t offset,
+           std::optional<ttnn::QueueId> cq_id) {
+            auto* device = device_tensor.device();
+            auto& cq = device->mesh_command_queue(raw_optional(cq_id));
+            TT_FATAL(
+                shards.size() == device->num_devices(),
+                "Got {} byte ranges for a mesh of {} devices",
+                shards.size(),
+                device->num_devices());
+            size_t shard_index = 0;
+            for (const auto& coord : tt::tt_metal::distributed::MeshCoordinateRange(device->shape())) {
+                const auto& shard = shards[shard_index++];
+                copy_to_device(
+                    cq,
+                    reinterpret_cast<const std::byte*>(shard.c_str()),
+                    device_tensor,
+                    tt::tt_metal::BufferRegion(offset, shard.size()),
+                    coord);
+            }
+            // The writes read `shards` until they complete.
+            cq.finish();
+        },
+        nb::arg("shards"),
+        nb::arg("device_tensor"),
+        nb::arg("offset"),
+        nb::arg("cq_id") = nb::none(),
+        R"doc(
+        Writes bytes into a range of a device tensor's buffer, on every device of its mesh.
+
+        The inverse of :func:`ttnn.copy_device_tensor_region_to_host`. Returns once the writes have completed.
+
+        Args:
+            shards (List[bytes]): the bytes for each device, in mesh coordinate order. Each length must be a multiple of the buffer's page size.
+            device_tensor (ttnn.Tensor): the tensor to write into.
+            offset (int): the first byte of the range in each device's buffer. Must be a multiple of the buffer's page size.
+            cq_id (ttnn.QueueId, optional): The queue id to use. Defaults to `None`.
+        )doc");
+
+    mod.def(
         "copy_device_to_host_tensor",
         [](const ttnn::Tensor& device_tensor,
            ttnn::Tensor& host_tensor,

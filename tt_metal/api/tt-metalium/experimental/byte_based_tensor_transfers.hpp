@@ -21,18 +21,23 @@ namespace tt::tt_metal {
 // Explicitly provided for unit mesh (single device) ttnn::Tensor H<->D access.
 // Exposed via ttnn/async_runtime.hpp (write_buffer / read_buffer) and have
 // external dependencies.
+//
+// `shard` names the device of the mesh to read from or write to. It may be
+// omitted only on a single device mesh.
 
 void enqueue_read_tensor(
     distributed::MeshCommandQueue& queue,
     const MeshTensor& device_tensor,
     std::byte* dst,
     const std::optional<BufferRegion>& region = std::nullopt,
-    bool blocking = true);
+    bool blocking = true,
+    const std::optional<distributed::MeshCoordinate>& shard = std::nullopt);
 
 void enqueue_write_tensor(
     distributed::MeshCommandQueue& queue,
     const std::byte* src,
     MeshTensor& device_tensor,
-    const std::optional<BufferRegion>& region = std::nullopt);
+    const std::optional<BufferRegion>& region = std::nullopt,
+    const std::optional<distributed::MeshCoordinate>& shard = std::nullopt);
 
 }  // namespace tt::tt_metal
