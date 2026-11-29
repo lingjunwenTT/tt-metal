@@ -4,6 +4,12 @@
 
 #include "internal/cluster_noc_helpers.hpp"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+
 #include <tt_stl/assert.hpp>
 #include <tt-umd/cluster_descriptor.hpp>
 
@@ -126,7 +132,25 @@ DramBankDmabuf export_dram_bank_dmabuf(std::uint32_t device_id, std::uint32_t ba
     const std::uint64_t size = soc_d.dram_view_size;
     const int fd = cluster.get_driver()->export_dmabuf(
         static_cast<ChipId>(device_id), umd_core, soc_d.get_address_offset(static_cast<int>(bank_id)), size);
-    return DramBankDmabuf{.fd = fd, .size = size};
+
+    // The label: address space with no access rights and nothing behind it.
+    void* label = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (label == MAP_FAILED) {
+        const int mmap_errno = errno;
+        close(fd);
+        TT_THROW(
+            "Could not reserve {} bytes of address space for DRAM bank {}: {}", size, bank_id, strerror(mmap_errno));
+    }
+    return DramBankDmabuf{.fd = fd, .address = reinterpret_cast<std::uint64_t>(label), .size = size};
+}
+
+void release_dram_bank_label(std::uint64_t address, std::uint64_t size) {
+    TT_FATAL(
+        munmap(reinterpret_cast<void*>(address), size) == 0,
+        "Could not release DRAM bank label {:#x} ({} bytes): {}",
+        address,
+        size,
+        strerror(errno));
 }
 
 }  // namespace tt::tt_metal::internal

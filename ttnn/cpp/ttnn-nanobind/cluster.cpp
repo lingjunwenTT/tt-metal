@@ -240,6 +240,7 @@ void bind_ttnn_cluster(nb::module_& mod) {
             auto bank = tt::tt_metal::internal::export_dram_bank_dmabuf(device_id, bank_id);
             nb::dict d;
             d["fd"] = bank.fd;
+            d["address"] = bank.address;
             d["size"] = bank.size;
             return d;
         },
@@ -262,14 +263,34 @@ void bind_ttnn_cluster(nb::module_& mod) {
                 bank_id (int): DRAM bank, as in ``get_dram_bank_table``.
 
             Returns:
-                dict: ``fd`` (the dma-buf; close it with ``os.close``) and
-                ``size`` (bytes in the dma-buf).
+                dict: ``fd`` (the dma-buf; close it with ``os.close``),
+                ``address`` and ``size`` (bytes in the dma-buf).
+
+                ``address`` names byte 0 of the bank for libraries that
+                identify memory by address: byte ``i`` is
+                ``address + i``. It is ``size`` bytes of reserved address
+                space with no access rights, so reading or writing it
+                from the CPU faults. Give it back with
+                ``release_dram_bank_label``.
 
             Notes:
                 - Needs tt-kmd 2.10.0 or newer and an active RDMA port on
                   the host; otherwise this throws.
                 - While ``fd`` is open the driver keeps one of the card's
                   large TLB windows and refuses to reset the card.
+        )doc");
+
+    mod.def(
+        "release_dram_bank_label",
+        &tt::tt_metal::internal::release_dram_bank_label,
+        nb::arg("address"),
+        nb::arg("size"),
+        R"doc(
+            Give back the address range ``export_dram_bank_dmabuf`` reserved.
+
+            Args:
+                address (int): ``address`` from ``export_dram_bank_dmabuf``.
+                size (int): ``size`` from ``export_dram_bank_dmabuf``.
         )doc");
 }
 

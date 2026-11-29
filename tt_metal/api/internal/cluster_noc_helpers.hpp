@@ -105,8 +105,9 @@ std::vector<DramBankInfo> get_dram_bank_table(std::uint32_t device_id);
  * @brief One DRAM bank exported as a dma-buf.
  */
 struct DramBankDmabuf {
-    int fd;              // The dma-buf. The caller owns it and must close() it.
-    std::uint64_t size;  // Bytes in the dma-buf (= DramBankInfo::bank_size).
+    int fd;                 // The dma-buf. The caller owns it and must close() it.
+    std::uint64_t address;  // Names byte 0 of the bank; see export_dram_bank_dmabuf. Not readable.
+    std::uint64_t size;     // Bytes in the dma-buf (= DramBankInfo::bank_size).
 };
 
 /**
@@ -124,6 +125,14 @@ struct DramBankDmabuf {
  * While the fd is open the driver keeps one of the card's large TLB windows
  * for it and refuses to reset the card.
  *
+ * Transfer libraries name memory by its address in the process, and the bank
+ * has none. So this also reserves @c size bytes of address space with no
+ * access rights and nothing behind them, and returns the start as
+ * @c address: byte @c i of the bank is named @c address + i. The range is a
+ * name only. Touching it from the CPU faults, so a transfer that would copy
+ * through the CPU crashes instead of moving the wrong bytes. Give the range
+ * back with @ref release_dram_bank_label.
+ *
  * @param device_id Logical chip id. The device must already be open.
  * @param bank_id DRAM bank (= DRAM view), as in @ref DramBankInfo::bank_id.
  * @throws If the device is not open or the bank does not exist. UMD throws
@@ -131,5 +140,13 @@ struct DramBankDmabuf {
  *         port, or if the card has no free TLB window that covers a bank.
  */
 DramBankDmabuf export_dram_bank_dmabuf(std::uint32_t device_id, std::uint32_t bank_id);
+
+/**
+ * @brief Gives back the address range @ref export_dram_bank_dmabuf reserved.
+ *
+ * @param address DramBankDmabuf::address.
+ * @param size DramBankDmabuf::size.
+ */
+void release_dram_bank_label(std::uint64_t address, std::uint64_t size);
 
 }  // namespace tt::tt_metal::internal
