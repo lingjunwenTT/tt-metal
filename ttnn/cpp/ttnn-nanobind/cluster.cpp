@@ -233,6 +233,65 @@ void bind_ttnn_cluster(nb::module_& mod) {
                 - The device must be opened first (e.g. via
                   ``ttnn.open_mesh_device``); otherwise this throws.
         )doc");
+
+    mod.def(
+        "export_dram_bank_dmabuf",
+        [](uint32_t device_id, uint32_t bank_id) -> nb::dict {
+            auto bank = tt::tt_metal::internal::export_dram_bank_dmabuf(device_id, bank_id);
+            nb::dict d;
+            d["fd"] = bank.fd;
+            d["address"] = bank.address;
+            d["size"] = bank.size;
+            return d;
+        },
+        nb::arg("device_id"),
+        nb::arg("bank_id"),
+        R"doc(
+            Export one DRAM bank of an opened device as a dma-buf.
+
+            A dma-buf is a file descriptor that stands for device memory.
+            Another PCIe device, such as an RDMA network card, can register
+            it and then read and write the bank directly, with no copy
+            through host memory. The host CPU cannot map this dma-buf.
+
+            Byte ``i`` of the dma-buf is the byte at address ``i`` of the
+            bank, the address ``get_dram_bank_table`` and
+            ``write_to_core`` use for that bank.
+
+            Args:
+                device_id (int): Logical chip id.
+                bank_id (int): DRAM bank, as in ``get_dram_bank_table``.
+
+            Returns:
+                dict: ``fd`` (the dma-buf; close it with ``os.close``),
+                ``address`` and ``size`` (bytes in the dma-buf).
+
+                ``address`` names byte 0 of the bank for libraries that
+                identify memory by address: byte ``i`` is
+                ``address + i``. It is ``size`` bytes of reserved address
+                space with no access rights, so reading or writing it
+                from the CPU faults. Give it back with
+                ``release_dram_bank_label``.
+
+            Notes:
+                - Needs tt-kmd 2.10.0 or newer and an active RDMA port on
+                  the host; otherwise this throws.
+                - While ``fd`` is open the driver keeps one of the card's
+                  large TLB windows and refuses to reset the card.
+        )doc");
+
+    mod.def(
+        "release_dram_bank_label",
+        &tt::tt_metal::internal::release_dram_bank_label,
+        nb::arg("address"),
+        nb::arg("size"),
+        R"doc(
+            Give back the address range ``export_dram_bank_dmabuf`` reserved.
+
+            Args:
+                address (int): ``address`` from ``export_dram_bank_dmabuf``.
+                size (int): ``size`` from ``export_dram_bank_dmabuf``.
+        )doc");
 }
 
 }  // namespace

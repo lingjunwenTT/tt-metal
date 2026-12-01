@@ -4,6 +4,12 @@
 
 #include "internal/cluster_noc_helpers.hpp"
 
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <cstring>
+
 #include <tt_stl/assert.hpp>
 #include <tt-umd/cluster_descriptor.hpp>
 
@@ -100,6 +106,51 @@ std::vector<DramBankInfo> get_dram_bank_table(std::uint32_t device_id) {
         });
     }
     return out;
+}
+
+DramBankDmabuf export_dram_bank_dmabuf(std::uint32_t device_id, std::uint32_t bank_id) {
+    auto& mctx = MetalContext::instance();
+    auto& dm = mctx.device_manager();
+    TT_FATAL(dm != nullptr, "DeviceManager is not initialised; open a device before calling export_dram_bank_dmabuf");
+    TT_FATAL(
+        dm->get_active_device(static_cast<ChipId>(device_id)) != nullptr,
+        "Device {} is not opened; open via ttnn.open_mesh_device before calling export_dram_bank_dmabuf",
+        device_id);
+
+    const auto& cluster = mctx.get_cluster();
+    const auto& soc_d = cluster.get_soc_desc(static_cast<ChipId>(device_id));
+    TT_FATAL(
+        bank_id < soc_d.get_num_dram_views(),
+        "DRAM bank {} does not exist; device {} has {} banks",
+        bank_id,
+        device_id,
+        soc_d.get_num_dram_views());
+
+    // Same bank -> DRAM core -> address as Cluster::write_dram_vec, so dma-buf offsets equal DRAM view addresses.
+    const CoreCoord dram_core = soc_d.get_preferred_worker_core_for_dram_view(static_cast<int>(bank_id), NOC::NOC_0);
+    const tt::umd::CoreCoord umd_core = soc_d.get_coord_at({dram_core.x, dram_core.y}, tt::CoordSystem::TRANSLATED);
+    const std::uint64_t size = soc_d.dram_view_size;
+    const int fd = cluster.get_driver()->export_dmabuf(
+        static_cast<ChipId>(device_id), umd_core, soc_d.get_address_offset(static_cast<int>(bank_id)), size);
+
+    // The label: address space with no access rights and nothing behind it.
+    void* label = mmap(nullptr, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (label == MAP_FAILED) {
+        const int mmap_errno = errno;
+        close(fd);
+        TT_THROW(
+            "Could not reserve {} bytes of address space for DRAM bank {}: {}", size, bank_id, strerror(mmap_errno));
+    }
+    return DramBankDmabuf{.fd = fd, .address = reinterpret_cast<std::uint64_t>(label), .size = size};
+}
+
+void release_dram_bank_label(std::uint64_t address, std::uint64_t size) {
+    TT_FATAL(
+        munmap(reinterpret_cast<void*>(address), size) == 0,
+        "Could not release DRAM bank label {:#x} ({} bytes): {}",
+        address,
+        size,
+        strerror(errno));
 }
 
 }  // namespace tt::tt_metal::internal

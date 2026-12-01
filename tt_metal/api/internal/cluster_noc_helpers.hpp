@@ -101,4 +101,52 @@ struct DramBankInfo {
  */
 std::vector<DramBankInfo> get_dram_bank_table(std::uint32_t device_id);
 
+/**
+ * @brief One DRAM bank exported as a dma-buf.
+ */
+struct DramBankDmabuf {
+    int fd;                 // The dma-buf. The caller owns it and must close() it.
+    std::uint64_t address;  // Names byte 0 of the bank; see export_dram_bank_dmabuf. Not readable.
+    std::uint64_t size;     // Bytes in the dma-buf (= DramBankInfo::bank_size).
+};
+
+/**
+ * @brief Exports one DRAM bank of an opened device as a dma-buf.
+ *
+ * A dma-buf is a file descriptor that stands for device memory. Another PCIe
+ * device, such as an RDMA network card, can register it and then read and
+ * write the bank directly, with no copy through host memory. The host CPU
+ * cannot map this dma-buf.
+ *
+ * Byte @c i of the dma-buf is the byte that @c Cluster::write_dram_vec /
+ * @c read_dram_vec reach at address @c i of DRAM view @p bank_id. The bank is
+ * placed the same way as in @ref get_dram_bank_table.
+ *
+ * While the fd is open the driver keeps one of the card's large TLB windows
+ * for it and refuses to reset the card.
+ *
+ * Transfer libraries name memory by its address in the process, and the bank
+ * has none. So this also reserves @c size bytes of address space with no
+ * access rights and nothing behind them, and returns the start as
+ * @c address: byte @c i of the bank is named @c address + i. The range is a
+ * name only. Touching it from the CPU faults, so a transfer that would copy
+ * through the CPU crashes instead of moving the wrong bytes. Give the range
+ * back with @ref release_dram_bank_label.
+ *
+ * @param device_id Logical chip id. The device must already be open.
+ * @param bank_id DRAM bank (= DRAM view), as in @ref DramBankInfo::bank_id.
+ * @throws If the device is not open or the bank does not exist. UMD throws
+ *         if tt-kmd is older than 2.10.0, if the host has no active RDMA
+ *         port, or if the card has no free TLB window that covers a bank.
+ */
+DramBankDmabuf export_dram_bank_dmabuf(std::uint32_t device_id, std::uint32_t bank_id);
+
+/**
+ * @brief Gives back the address range @ref export_dram_bank_dmabuf reserved.
+ *
+ * @param address DramBankDmabuf::address.
+ * @param size DramBankDmabuf::size.
+ */
+void release_dram_bank_label(std::uint64_t address, std::uint64_t size);
+
 }  // namespace tt::tt_metal::internal
