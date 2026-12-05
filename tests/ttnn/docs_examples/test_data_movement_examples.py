@@ -7,6 +7,15 @@ import torch
 from loguru import logger
 
 
+def test_unsqueeze_to_4D(device):
+    # Create a rank-2 tensor
+    input_tensor = ttnn.rand((32, 64), dtype=ttnn.bfloat16, device=device)
+
+    # Add dimensions of size 1 in front until the tensor has rank 4
+    output_tensor = ttnn.unsqueeze_to_4D(input_tensor)
+    logger.debug(f"Output Tensor Shape: {output_tensor.shape}")  # Shape([1, 1, 32, 64])
+
+
 def test_concat(device):
     # Create two tensors to concatenate
     tensor1 = ttnn.rand([1, 1, 64, 32], dtype=ttnn.bfloat16, device=device)
@@ -160,6 +169,15 @@ def test_repeat_interleave(device):
     logger.debug(f"Repeat Interleave Tensor Shape: {repeated_tensor.shape}")  # Shape([20, 10])
 
 
+def test_reshape_on_device(device):
+    # Create a rank-4 tensor to reshape
+    input_tensor = ttnn.rand((1, 1, 64, 64), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=device)
+
+    # Reshape it to [W, Z, Y, X] = [1, 2, 64, 32]
+    reshaped_tensor = ttnn.reshape_on_device(input_tensor, 1, 2, 64, 32)
+    logger.debug(f"Reshaped Tensor Shape: {reshaped_tensor.shape}")  # Shape([1, 2, 64, 32])
+
+
 def test_slice(device):
     # Create a tensor to slice
     input_tensor = ttnn.rand((1, 1, 64, 32), dtype=ttnn.bfloat16, layout=ttnn.Layout.TILE, device=device)
@@ -181,6 +199,27 @@ def test_tilize(device):
     # Tilize the tensor
     tilized_tensor = ttnn.tilize(input_tensor)
     logger.debug(f"Tilized Tensor Layout: {tilized_tensor.layout}")  # Layout.TILE
+
+
+def test_interleaved_to_sharded_partial(device):
+    # Create an interleaved tensor of 128 rows, and a tensor to write its slices back into
+    input_tensor = ttnn.rand((1, 1, 128, 64), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=device)
+    output_tensor = ttnn.zeros((1, 1, 128, 64), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=device)
+
+    for slice_index in range(2):
+        # Height-shard slice slice_index of 2, 64 of the 128 rows, in L1 over a 2x1 core grid, 32 rows per core
+        sharded_slice = ttnn.interleaved_to_sharded_partial(
+            input_tensor,
+            ttnn.CoreCoord(2, 1),
+            [32, 64],
+            2,
+            slice_index,
+            ttnn.TensorMemoryLayout.HEIGHT_SHARDED,
+            ttnn.ShardOrientation.ROW_MAJOR,
+        )
+        # Write the slice back into the same rows of output_tensor
+        ttnn.sharded_to_interleaved_partial(sharded_slice, output_tensor, 2, slice_index)
+    logger.debug(f"Sharded Slice Shape: {sharded_slice.shape}")  # Shape([1, 1, 64, 64])
 
 
 def test_tilize_with_val_padding(device):
@@ -235,6 +274,19 @@ def test_fill_ones_rm(device):
     # Fill the tensor
     output = ttnn.fill_ones_rm(N, C, H, W, hOnes, wOnes, xt)
     logger.debug(f"Filled Ones Tensor Shape: {output.shape}")  # Shape([2, 3, 64, 96])
+
+
+def test_transpose(device):
+    # Create a tensor to transpose
+    input_tensor = ttnn.rand((1, 2, 64, 32), dtype=ttnn.bfloat16, layout=ttnn.Layout.TILE, device=device)
+
+    # Swap the last two dimensions
+    transposed_tensor = ttnn.transpose(input_tensor, -2, -1)
+    logger.debug(f"Transposed Tensor Shape: {transposed_tensor.shape}")  # Shape([1, 2, 32, 64])
+
+    # Swap dimensions 1 and 2
+    transposed_tensor = ttnn.transpose(input_tensor, 1, 2)
+    logger.debug(f"Transposed Tensor Shape: {transposed_tensor.shape}")  # Shape([1, 64, 2, 32])
 
 
 def test_untilize(device):
@@ -331,6 +383,20 @@ def test_stack(device):
     # Stack them along a new dimension 1
     stacked_tensor = ttnn.stack([tensor1, tensor2], dim=1)
     logger.debug(f"Stacked Tensor Shape: {stacked_tensor.shape}")  # Shape([2, 2, 2])
+
+
+def test_split(device):
+    # Create a tensor to split
+    input_tensor = ttnn.rand((1, 1, 64, 96), dtype=ttnn.bfloat16, layout=ttnn.TILE_LAYOUT, device=device)
+
+    # Split the last dimension into chunks of 32; the output is a list of tensors
+    chunks = ttnn.split(input_tensor, 32, dim=-1)
+    logger.debug(f"Number of chunks: {len(chunks)}")  # 3
+
+    # Split the last dimension into chunks of 64 and 32
+    chunks = ttnn.split(input_tensor, [64, 32], dim=-1)
+    logger.debug(f"First Chunk Shape: {chunks[0].shape}")  # Shape([1, 1, 64, 64])
+    logger.debug(f"Second Chunk Shape: {chunks[1].shape}")  # Shape([1, 1, 64, 32])
 
 
 def test_sort(device):
